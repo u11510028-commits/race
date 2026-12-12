@@ -42,8 +42,31 @@
     .bottom { font-size:12px; }
   }
 </style>
+
+<style>
+.remote-panel{background:#101b26;border:1px solid #2b4050;border-radius:13px;padding:14px;margin-bottom:14px}
+.remote-panel h3{margin:0 0 8px;font-size:15px}.remote-panel p{margin:5px 0;color:var(--muted);font-size:12px}
+#qr{display:flex;justify-content:center;background:white;padding:10px;border-radius:10px;margin:10px auto;width:max-content;min-height:180px;min-width:180px;align-items:center}
+#roomCode{font-size:24px;letter-spacing:4px;color:var(--mint);text-align:center;font-weight:800}
+.remote-status{font-size:12px;color:var(--gold);text-align:center}
+body.controller-mode{padding:18px;align-items:center}
+.controller{display:none;width:min(100%,440px);text-align:center}
+.controller h1{font-size:26px;margin:0 0 8px}.controller p{color:var(--muted)}
+.controller .pad{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:30px 0}
+.controller button{font-size:26px;min-height:120px;touch-action:none;user-select:none}
+.controller .wide{width:100%;min-height:64px;font-size:18px;margin:7px 0}
+</style>
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
 </head>
 <body>
+<section class="controller" id="controller"><h1>🏎️ 賽車遙控器</h1>
+<p id="controllerStatus">正在連接電腦…</p>
+<div class="pad"><button class="secondary" id="remoteLeft">◀ 左轉</button><button class="secondary" id="remoteRight">右轉 ▶</button></div>
+<button class="primary wide" id="remoteStart">開始遊戲</button>
+<button class="secondary wide" id="remotePause">暫停 / 繼續</button>
+<button class="secondary wide" id="remoteRestart">重新開始</button>
+<p>按住左／右方向鍵轉向，放開即停止。</p></section>
 <main class="app">
   <section class="game-wrap">
     <div class="top">
@@ -57,7 +80,10 @@
       <div class="stat"><small>本次分數</small><strong id="score">0</strong></div>
       <div class="stat"><small>最高分</small><strong id="best">0</strong></div>
     </div>
-    <div class="controls">
+    <div class="remote-panel"><h3>📱 手機無線遙控</h3>
+<p>用手機掃描 QR Code 加入這場遊戲</p><div id="qr">產生 QR Code 中…</div>
+<div id="roomCode">------</div><p class="remote-status" id="remoteStatus">正在建立連線…</p></div>
+<div class="controls">
       <button class="primary" id="startBtn">開始遊戲</button>
       <button class="secondary" id="pauseBtn">暫停</button>
       <button class="secondary" id="restartBtn">重新開始</button>
@@ -79,6 +105,41 @@
 </main>
 <script>
 (() => {
+  const params = new URLSearchParams(location.search);
+  const controllerRoom = params.get('controller');
+  if (controllerRoom) { launchController(controllerRoom); return; }
+  const roomCode = String(Math.floor(100000 + Math.random() * 900000));
+  const roomPeer = new Peer('race-' + roomCode);
+  const remoteStatusEl = document.getElementById('remoteStatus');
+  document.getElementById('roomCode').textContent = roomCode;
+  const joinUrl = location.origin + location.pathname + '?controller=' + roomCode;
+  if (window.QRCode) new QRCode(document.getElementById('qr'), {text:joinUrl,width:180,height:180});
+  roomPeer.on('open', () => { remoteStatusEl.textContent='等待手機掃碼加入…'; });
+  roomPeer.on('connection', conn => {
+    conn.on('open', () => { remoteStatusEl.textContent='📱 手機已連線！'; });
+    conn.on('data', msg => {
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.type==='keys') { keys['arrowleft']=!!msg.left; keys['arrowright']=!!msg.right; }
+      if (msg.type==='action') { if(msg.action==='start')start(); if(msg.action==='pause')togglePause(); if(msg.action==='restart')reset(); }
+    });
+    conn.on('close', () => { remoteStatusEl.textContent='手機已離線，等待重新加入…'; keys['arrowleft']=false; keys['arrowright']=false; });
+  });
+  roomPeer.on('error', err => { remoteStatusEl.textContent='連線服務錯誤：'+err.type; });
+  function launchController(code) {
+    document.body.classList.add('controller-mode');
+    document.querySelector('.app').style.display='none';
+    document.getElementById('controller').style.display='block';
+    const status=document.getElementById('controllerStatus');
+    const peer=new Peer(); let conn=null,left=false,right=false;
+    function sendKeys(){if(conn&&conn.open)conn.send({type:'keys',left,right});}
+    peer.on('open',()=>{conn=peer.connect('race-'+code);conn.on('open',()=>{status.textContent='✅ 已連上電腦！';sendKeys();});conn.on('close',()=>{status.textContent='與電腦中斷，請重新掃描 QR Code';conn=null;});});
+    peer.on('error',()=>{status.textContent='連線失敗，請確認電腦遊戲頁面仍開啟，再重新掃碼。';});
+    function hold(id,dir){const b=document.getElementById(id);const down=e=>{e.preventDefault();if(dir==='left')left=true;else right=true;sendKeys();};const up=e=>{e.preventDefault();if(dir==='left')left=false;else right=false;sendKeys();};b.addEventListener('pointerdown',down);b.addEventListener('pointerup',up);b.addEventListener('pointerleave',up);b.addEventListener('pointercancel',up);}
+    hold('remoteLeft','left');hold('remoteRight','right');
+    document.getElementById('remoteStart').onclick=()=>conn&&conn.open&&conn.send({type:'action',action:'start'});
+    document.getElementById('remotePause').onclick=()=>conn&&conn.open&&conn.send({type:'action',action:'pause'});
+    document.getElementById('remoteRestart').onclick=()=>conn&&conn.open&&conn.send({type:'action',action:'restart'});
+  }
   const canvas = document.getElementById('game');
   const ctx = canvas.getContext('2d');
   const scoreEl = document.getElementById('score');
